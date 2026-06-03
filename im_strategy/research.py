@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -75,6 +76,31 @@ WIDE_FACTOR_COLUMNS = [
     "factor_reversal_extreme_24",
     "factor_vwap_trend_confirm_24",
     "factor_late_trend_eff_24",
+    "factor_mmt_am",
+    "factor_mmt_pm",
+    "factor_mmt_last30",
+    "factor_mmt_am_pm_diff",
+    "factor_qrs_beta_24",
+    "factor_qrs_r2_24",
+    "factor_qrs_beta_r2_24",
+    "factor_top_volume_ret_20",
+    "factor_pos_volume_ret_20",
+    "factor_neg_volume_ret_20",
+    "factor_up_vol_24",
+    "factor_down_vol_24",
+    "factor_up_down_vol_ratio_24",
+    "factor_shape_skew_24",
+    "factor_shape_kurt_24",
+    "factor_shape_skew_kurt_ratio_24",
+    "factor_corr_ret_volume_24",
+    "factor_corr_ret_volchg_24",
+    "factor_corr_price_volume_24",
+    "factor_corr_price_lag_volume_24",
+    "factor_chip_pos_pressure_24",
+    "factor_chip_neg_pressure_24",
+    "factor_chip_pressure_diff_24",
+    "factor_head_volume_share",
+    "factor_tail_volume_share",
 ]
 
 
@@ -130,7 +156,18 @@ def spearman_corr(left, right):
     if len(pair) < 3:
         return np.nan
     ranked = pair.rank(method="average")
+    if ranked.iloc[:, 0].std(ddof=1) == 0 or ranked.iloc[:, 1].std(ddof=1) == 0:
+        return np.nan
     return ranked.iloc[:, 0].corr(ranked.iloc[:, 1])
+
+
+def pearson_corr(left, right):
+    pair = pd.concat([left, right], axis=1).replace([np.inf, -np.inf], np.nan).dropna()
+    if len(pair) < 3:
+        return np.nan
+    if pair.iloc[:, 0].std(ddof=1) == 0 or pair.iloc[:, 1].std(ddof=1) == 0:
+        return np.nan
+    return pair.iloc[:, 0].corr(pair.iloc[:, 1])
 
 
 def compute_trend_factors(df):
@@ -217,7 +254,9 @@ def compute_ic_table(df, factors, horizons=(1, 2, 3)):
 
 def compute_factor_correlation(df, factors):
     ranked = df[factors].replace([np.inf, -np.inf], np.nan).rank(method="average")
-    return ranked.corr()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return ranked.corr()
 
 
 def quantile_return_table(df, factor, return_col, quantiles=5):
@@ -268,6 +307,7 @@ def run_trailing_backtest(
         raise ValueError("direction must be long or short")
 
     bars = ensure_session_date(df).sort_values("datetime").reset_index(drop=True)
+    total_session_days = bars["session_date"].nunique()
     force_exit = pd.to_datetime(force_exit_time).time()
     trades = []
     position = None
@@ -378,6 +418,8 @@ def run_cost_aware_intraday_backtest(
     trailing_stop_pct=0.012,
     force_exit_time="14:55",
     no_entry_after="14:45",
+    force_entry_if_no_trade=False,
+    force_entry_time="14:54",
     multiplier=200,
     commission_rate=0.000023,
     slippage_points=0.4,
@@ -389,10 +431,14 @@ def run_cost_aware_intraday_backtest(
         raise ValueError("task requirement fixes each signal quantity at one lot")
 
     bars = ensure_session_date(df).sort_values("datetime").reset_index(drop=True)
+    total_session_days = bars["session_date"].nunique()
     force_exit = pd.to_datetime(force_exit_time).time()
     no_entry = pd.to_datetime(no_entry_after).time()
+    force_entry = pd.to_datetime(force_entry_time).time()
     trades = []
     position = None
+    current_session = None
+    session_opened = False
 
     for _, row in bars.iterrows():
         now = row["datetime"]
@@ -400,16 +446,27 @@ def run_cost_aware_intraday_backtest(
         high = float(row["high"])
         low = float(row["low"])
         signal = row.get(signal_col, 0)
+        if current_session != row["session_date"]:
+            current_session = row["session_date"]
+            session_opened = False
 
         if position is None:
             active_signal = signal > 0 if direction == "long" else signal < 0
-            if active_signal and now.time() < no_entry and now.time() < force_exit:
+            forced_signal = (
+                force_entry_if_no_trade
+                and not session_opened
+                and now.time() >= force_entry
+                and now.time() < force_exit
+            )
+            if ((active_signal and now.time() < no_entry) or forced_signal) and now.time() < force_exit:
                 position = {
                     "entry_time": now,
                     "entry_price": close,
                     "best_price": close,
                     "session_date": row["session_date"],
+                    "entry_reason": "force_entry" if forced_signal and not active_signal else "signal",
                 }
+                session_opened = True
             continue
 
         exit_reason = None
@@ -458,6 +515,7 @@ def run_cost_aware_intraday_backtest(
                     "exit_time": exit_time,
                     "entry_price": position["entry_price"],
                     "exit_price": exit_price,
+                    "entry_reason": position.get("entry_reason", "signal"),
                     "gross_points": gross_points,
                     "gross_pnl": gross_pnl,
                     "commission": commission,
@@ -471,15 +529,18 @@ def run_cost_aware_intraday_backtest(
             position = None
 
     trades_df = pd.DataFrame(trades)
-    metrics = summarize_cost_aware_trades(trades_df)
+    metrics = summarize_cost_aware_trades(trades_df, total_session_days=total_session_days)
     return BacktestResult(trades=trades_df, metrics=metrics)
 
 
-def summarize_cost_aware_trades(trades):
+def summarize_cost_aware_trades(trades, total_session_days=None):
+    total_session_days = total_session_days or 0
     if trades.empty:
         return pd.Series(
             {
                 "trade_count": 0,
+                "trading_days": total_session_days,
+                "avg_trades_per_day": 0.0,
                 "win_rate": np.nan,
                 "avg_win": np.nan,
                 "avg_loss": np.nan,
@@ -499,6 +560,8 @@ def summarize_cost_aware_trades(trades):
     return pd.Series(
         {
             "trade_count": len(trades),
+            "trading_days": total_session_days,
+            "avg_trades_per_day": len(trades) / total_session_days if total_session_days else np.nan,
             "win_rate": (trades["net_pnl"] > 0).mean(),
             "avg_win": avg_win,
             "avg_loss": avg_loss,
@@ -511,15 +574,32 @@ def summarize_cost_aware_trades(trades):
     )
 
 
-def build_cost_aware_equity_curve(trades):
+def build_cost_aware_equity_curve(trades, initial_capital=1_000_000):
     if trades.empty:
-        return pd.DataFrame(columns=["date", "daily_net_pnl", "cum_net_pnl", "drawdown"])
+        return pd.DataFrame(
+            columns=[
+                "date",
+                "daily_net_pnl",
+                "cum_net_pnl",
+                "account_equity",
+                "running_max",
+                "drawdown",
+                "drawdown_pct",
+            ]
+        )
     result = trades.copy()
     result["date"] = pd.to_datetime(result["exit_time"]).dt.date
     curve = result.groupby("date")["net_pnl"].sum().rename("daily_net_pnl").reset_index()
+    first_date = pd.to_datetime(curve["date"].iloc[0]) - pd.Timedelta(days=1)
+    initial_row = pd.DataFrame(
+        [{"date": first_date.date(), "daily_net_pnl": 0.0}]
+    )
+    curve = pd.concat([initial_row, curve], ignore_index=True)
     curve["cum_net_pnl"] = curve["daily_net_pnl"].cumsum()
-    curve["running_max"] = curve["cum_net_pnl"].cummax()
-    curve["drawdown"] = curve["cum_net_pnl"] - curve["running_max"]
+    curve["account_equity"] = initial_capital + curve["cum_net_pnl"]
+    curve["running_max"] = curve["account_equity"].cummax()
+    curve["drawdown"] = curve["account_equity"] - curve["running_max"]
+    curve["drawdown_pct"] = curve["drawdown"] / curve["running_max"].replace(0, np.nan)
     return curve
 
 
@@ -550,6 +630,32 @@ def _rolling_by_session(df, column, window, func, min_periods=None):
 
 def _ema_by_session(df, column, span):
     return _group_transform(df, column, lambda s: s.ewm(span=span, adjust=False, min_periods=max(2, span // 2)).mean())
+
+
+def _rolling_corr_pair_by_session(df, left, right, window, min_periods=None):
+    if min_periods is None:
+        min_periods = max(3, window // 2)
+    values = []
+    for _, group in df.groupby("session_date", sort=False):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            values.append(group[left].rolling(window, min_periods=min_periods).corr(group[right]))
+    if not values:
+        return pd.Series(index=df.index, dtype=float)
+    return pd.concat(values).sort_index()
+
+
+def _rolling_beta_pair_by_session(df, y_col, x_col, window, min_periods=None):
+    if min_periods is None:
+        min_periods = max(3, window // 2)
+    values = []
+    for _, group in df.groupby("session_date", sort=False):
+        cov = group[y_col].rolling(window, min_periods=min_periods).cov(group[x_col])
+        var = group[x_col].rolling(window, min_periods=min_periods).var()
+        values.append(_safe_div(cov, var))
+    if not values:
+        return pd.Series(index=df.index, dtype=float)
+    return pd.concat(values).sort_index()
 
 
 def compute_wide_factor_library(df):
@@ -689,6 +795,78 @@ def compute_wide_factor_library(df):
     result["factor_vwap_trend_confirm_24"] = result["factor_ret_24"] * np.sign(result["factor_vwap_deviation"])
     result["factor_late_trend_eff_24"] = result["factor_trend_eff_24"] * (result.groupby("session_date").cumcount() >= 18).astype(float)
 
+    result = result.copy()
+    result["bar_index"] = result.groupby("session_date").cumcount() + 1
+    result["time_of_day"] = result["datetime"].dt.time
+    morning_mask = result["datetime"].dt.strftime("%H:%M") <= "11:30"
+    afternoon_mask = result["datetime"].dt.strftime("%H:%M") >= "13:00"
+    morning_close = result["close"].where(morning_mask)
+    afternoon_close = result["close"].where(afternoon_mask)
+    morning_start = morning_close.groupby(result["session_date"]).transform("first")
+    afternoon_start = afternoon_close.groupby(result["session_date"]).transform("first")
+    result["factor_mmt_am"] = _safe_div(morning_close, morning_start) - 1
+    result["factor_mmt_am"] = result.groupby("session_date")["factor_mmt_am"].ffill()
+    result["factor_mmt_pm"] = _safe_div(afternoon_close, afternoon_start) - 1
+    result["factor_mmt_am_pm_diff"] = result["factor_mmt_am"] - result["factor_mmt_pm"]
+    result["factor_mmt_last30"] = result["factor_ret_6"]
+
+    result["factor_qrs_beta_24"] = _rolling_beta_pair_by_session(result, "high", "low", 24)
+    qrs_corr = _rolling_corr_pair_by_session(result, "high", "low", 24)
+    result["factor_qrs_r2_24"] = qrs_corr.pow(2)
+    result["factor_qrs_beta_r2_24"] = result["factor_qrs_beta_24"] * result["factor_qrs_r2_24"]
+
+    weighted_ret = result["ret_1"] * result["factor_volume_ratio_12"]
+    result["weighted_ret"] = weighted_ret
+    result["pos_weighted_ret"] = weighted_ret.where(result["ret_1"] > 0, 0.0)
+    result["neg_weighted_ret"] = weighted_ret.where(result["ret_1"] < 0, 0.0)
+    result["factor_top_volume_ret_20"] = _group_transform(
+        result, "weighted_ret", lambda s: s.rolling(20, min_periods=10).mean()
+    )
+    result["factor_pos_volume_ret_20"] = _group_transform(
+        result, "pos_weighted_ret", lambda s: s.rolling(20, min_periods=10).mean()
+    )
+    result["factor_neg_volume_ret_20"] = _group_transform(
+        result, "neg_weighted_ret", lambda s: s.rolling(20, min_periods=10).mean()
+    )
+
+    result["up_ret_1"] = result["ret_1"].where(result["ret_1"] > 0, 0.0)
+    result["down_ret_1"] = result["ret_1"].where(result["ret_1"] < 0, 0.0)
+    result["factor_up_vol_24"] = _group_transform(result, "up_ret_1", lambda s: s.rolling(24, min_periods=12).std())
+    result["factor_down_vol_24"] = _group_transform(result, "down_ret_1", lambda s: s.rolling(24, min_periods=12).std())
+    result["factor_up_down_vol_ratio_24"] = _safe_div(result["factor_up_vol_24"], result["factor_down_vol_24"])
+
+    result["factor_shape_skew_24"] = _group_transform(result, "ret_1", lambda s: s.rolling(24, min_periods=12).skew())
+    result["factor_shape_kurt_24"] = _group_transform(result, "ret_1", lambda s: s.rolling(24, min_periods=12).kurt())
+    result["factor_shape_skew_kurt_ratio_24"] = _safe_div(result["factor_shape_skew_24"], result["factor_shape_kurt_24"].abs())
+
+    result["volume_change"] = result.groupby("session_date")["volume"].pct_change()
+    result["lag_volume"] = result.groupby("session_date")["volume"].shift(1)
+    result["factor_corr_ret_volume_24"] = _rolling_corr_pair_by_session(result, "ret_1", "volume", 24)
+    result["factor_corr_ret_volchg_24"] = _rolling_corr_pair_by_session(result, "ret_1", "volume_change", 24)
+    result["factor_corr_price_volume_24"] = _rolling_corr_pair_by_session(result, "close", "volume", 24)
+    result["factor_corr_price_lag_volume_24"] = _rolling_corr_pair_by_session(result, "close", "lag_volume", 24)
+
+    pos_flow = (result["ret_1"].clip(lower=0) * result["volume"]).fillna(0.0)
+    neg_flow = ((-result["ret_1"].clip(upper=0)) * result["volume"]).fillna(0.0)
+    result["pos_flow"] = pos_flow
+    result["neg_flow"] = neg_flow
+    rolling_volume_24 = _group_transform(result, "volume", lambda s: s.rolling(24, min_periods=12).sum())
+    result["factor_chip_pos_pressure_24"] = _safe_div(
+        _group_transform(result, "pos_flow", lambda s: s.rolling(24, min_periods=12).sum()),
+        rolling_volume_24,
+    )
+    result["factor_chip_neg_pressure_24"] = _safe_div(
+        _group_transform(result, "neg_flow", lambda s: s.rolling(24, min_periods=12).sum()),
+        rolling_volume_24,
+    )
+    result["factor_chip_pressure_diff_24"] = result["factor_chip_pos_pressure_24"] - result["factor_chip_neg_pressure_24"]
+
+    head_volume = result["volume"].where(result["bar_index"] <= 3, 0.0).groupby(result["session_date"]).cumsum()
+    tail_volume = result.groupby("session_date")["volume"].transform(lambda s: s.rolling(6, min_periods=3).sum())
+    cumulative_volume = result.groupby("session_date")["volume"].cumsum()
+    result["factor_head_volume_share"] = _safe_div(head_volume, cumulative_volume)
+    result["factor_tail_volume_share"] = _safe_div(tail_volume, cumulative_volume)
+
     for col in WIDE_FACTOR_COLUMNS:
         if col not in result.columns:
             result[col] = np.nan
@@ -732,14 +910,16 @@ def compute_daily_factor_ic(df, factor, return_col):
         return pd.DataFrame(columns=["session_date", "factor", "return_col", "ic", "rank_ic", "n_obs"])
 
     n_obs = valid.groupby("session_date").size().rename("n_obs")
-    ic = valid.groupby("session_date")[[factor, return_col]].corr().iloc[0::2, -1]
-    ic.index = ic.index.droplevel(1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ic = valid.groupby("session_date")[[factor, return_col]].corr().iloc[0::2, -1]
+        ic.index = ic.index.droplevel(1)
 
-    ranked = valid.copy()
-    ranked["_factor_rank"] = ranked.groupby("session_date")[factor].rank(method="average")
-    ranked["_return_rank"] = ranked.groupby("session_date")[return_col].rank(method="average")
-    rank_ic = ranked.groupby("session_date")[["_factor_rank", "_return_rank"]].corr().iloc[0::2, -1]
-    rank_ic.index = rank_ic.index.droplevel(1)
+        ranked = valid.copy()
+        ranked["_factor_rank"] = ranked.groupby("session_date")[factor].rank(method="average")
+        ranked["_return_rank"] = ranked.groupby("session_date")[return_col].rank(method="average")
+        rank_ic = ranked.groupby("session_date")[["_factor_rank", "_return_rank"]].corr().iloc[0::2, -1]
+        rank_ic.index = rank_ic.index.droplevel(1)
 
     result = pd.concat([ic.rename("ic"), rank_ic.rename("rank_ic"), n_obs], axis=1).reset_index()
     result = result[result["n_obs"] >= 5]
@@ -763,7 +943,7 @@ def compute_factor_ic_summary(df, factors, horizons=(1, 2, 3), prefix=""):
                     "factor": factor,
                     "source_column": source,
                     "horizon": horizon,
-                    "ic": valid[source].corr(valid[ret_col]) if len(valid) >= 3 else np.nan,
+                    "ic": pearson_corr(valid[source], valid[ret_col]),
                     "rank_ic": spearman_corr(valid[source], valid[ret_col]),
                     "mean_daily_ic": daily["ic"].mean(),
                     "mean_daily_rank_ic": daily["rank_ic"].mean(),
@@ -793,6 +973,9 @@ def compute_single_factor_signal_returns(df, factor, return_col, quantiles=5):
             continue
         lo = tmp.loc[tmp["quantile"] == tmp["quantile"].min(), return_col].mean()
         hi = tmp.loc[tmp["quantile"] == tmp["quantile"].max(), return_col].mean()
+        benchmark = tmp[return_col].mean()
+        high_count = int((tmp["quantile"] == tmp["quantile"].max()).sum())
+        low_count = int((tmp["quantile"] == tmp["quantile"].min()).sum())
         rows.append(
             {
                 "session_date": session_date,
@@ -800,13 +983,17 @@ def compute_single_factor_signal_returns(df, factor, return_col, quantiles=5):
                 "low_quantile_return": lo,
                 "high_quantile_return": hi,
                 "long_short_return": hi - lo,
-                "high_count": int((tmp["quantile"] == tmp["quantile"].max()).sum()),
-                "low_count": int((tmp["quantile"] == tmp["quantile"].min()).sum()),
+                "long_excess_return": hi - benchmark,
+                "benchmark_return": benchmark,
+                "turnover_rate": (high_count + low_count) / len(tmp),
+                "high_count": high_count,
+                "low_count": low_count,
             }
         )
     result = pd.DataFrame(rows)
     if not result.empty:
         result["cum_long_short_return"] = result["long_short_return"].fillna(0).cumsum()
+        result["cum_long_excess_return"] = result["long_excess_return"].fillna(0).cumsum()
     return result
 
 
@@ -826,6 +1013,69 @@ def summarize_single_factor_returns(df, factors, return_col, quantiles=5):
                 "positive_day_rate": (daily["long_short_return"] > 0).mean(),
                 "n_days": len(daily),
                 "final_cum_long_short_return": daily["cum_long_short_return"].iloc[-1],
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _annualized_return(daily_returns, periods_per_year):
+    if len(daily_returns) == 0:
+        return np.nan
+    return daily_returns.mean() * periods_per_year
+
+
+def _annualized_sharpe(daily_returns, periods_per_year):
+    if len(daily_returns) < 2:
+        return np.nan
+    std = daily_returns.std(ddof=1)
+    return daily_returns.mean() / std * np.sqrt(periods_per_year) if std and not np.isnan(std) else np.nan
+
+
+def _max_drawdown_from_returns(daily_returns):
+    if len(daily_returns) == 0:
+        return np.nan
+    curve = daily_returns.fillna(0).cumsum()
+    return (curve - curve.cummax()).min()
+
+
+def compute_factor_performance_metrics(df, factors, return_col, quantiles=5, periods_per_year=252):
+    rows = []
+    for factor in factors:
+        daily_ic = compute_daily_factor_ic(df, factor, return_col)
+        rank_std = daily_ic["rank_ic"].std(ddof=1) if not daily_ic.empty else np.nan
+        daily_returns = compute_single_factor_signal_returns(df, factor, return_col, quantiles=quantiles)
+        if daily_returns.empty:
+            rows.append(
+                {
+                    "factor": factor,
+                    "ic_mean": daily_ic["rank_ic"].mean() if not daily_ic.empty else np.nan,
+                    "icir": np.nan,
+                    "long_short_annual_return": np.nan,
+                    "long_short_sharpe": np.nan,
+                    "long_excess_annual_return": np.nan,
+                    "long_excess_sharpe": np.nan,
+                    "long_excess_max_drawdown": np.nan,
+                    "long_excess_win_rate": np.nan,
+                    "turnover_rate": np.nan,
+                    "n_days": 0,
+                }
+            )
+            continue
+        long_short = daily_returns["long_short_return"].replace([np.inf, -np.inf], np.nan).dropna()
+        long_excess = daily_returns["long_excess_return"].replace([np.inf, -np.inf], np.nan).dropna()
+        rows.append(
+            {
+                "factor": factor,
+                "ic_mean": daily_ic["rank_ic"].mean() if not daily_ic.empty else np.nan,
+                "icir": daily_ic["rank_ic"].mean() / rank_std if rank_std and not np.isnan(rank_std) else np.nan,
+                "long_short_annual_return": _annualized_return(long_short, periods_per_year),
+                "long_short_sharpe": _annualized_sharpe(long_short, periods_per_year),
+                "long_excess_annual_return": _annualized_return(long_excess, periods_per_year),
+                "long_excess_sharpe": _annualized_sharpe(long_excess, periods_per_year),
+                "long_excess_max_drawdown": _max_drawdown_from_returns(long_excess),
+                "long_excess_win_rate": (long_excess > 0).mean() if len(long_excess) else np.nan,
+                "turnover_rate": daily_returns["turnover_rate"].mean(),
+                "n_days": len(daily_returns),
             }
         )
     return pd.DataFrame(rows)

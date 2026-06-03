@@ -1,4 +1,3 @@
-# 导入函数库
 from jqdata import *
 import numpy as np
 import pandas as pd
@@ -23,7 +22,10 @@ def initialize(context):
     g.best_price = None
     g.stop_loss_pct = 0.006
     g.trailing_stop_pct = 0.016
-    g.signal_threshold = -1.25
+    g.signal_threshold = -0.5
+    g.min_entry_bar = 13
+    g.force_entry_if_no_trade = False
+    g.opened_today = False
 
     run_daily(before_market_open, time='09:00', reference_security='IM8888.CCFX')
     run_daily(market_open, time='every_bar', reference_security='IM8888.CCFX')
@@ -34,6 +36,7 @@ def before_market_open(context):
     g.trade_contract = select_im_contract(context)
     g.entry_price = None
     g.best_price = None
+    g.opened_today = False
     log.info('today trade contract: %s' % g.trade_contract)
 
 
@@ -60,7 +63,15 @@ def market_open(context):
         update_short_exit(g.trade_contract, close, high, low)
         return
 
-    if now_time >= time(14, 45):
+    if g.force_entry_if_no_trade and (not g.opened_today) and now_time >= time(14, 54):
+        order(g.trade_contract, 1, side='short')
+        g.entry_price = close
+        g.best_price = low
+        g.opened_today = True
+        log.info('force open short %s price=%.2f' % (g.trade_contract, close))
+        return
+
+    if now_time >= time(14, 45) or len(bars) < g.min_entry_bar:
         return
 
     score = compute_trend_score(bars)
@@ -68,6 +79,7 @@ def market_open(context):
         order(g.trade_contract, 1, side='short')
         g.entry_price = close
         g.best_price = low
+        g.opened_today = True
         log.info('open short %s score=%.4f price=%.2f' % (g.trade_contract, score, close))
 
 
@@ -115,7 +127,6 @@ def compute_trend_score(bars):
         return None
 
     ret18 = df['close'].pct_change(18)
-    ret24 = df['close'].pct_change(24)
     prev_high36 = df['high'].rolling(36, min_periods=18).max().shift(1)
     prev_low36 = df['low'].rolling(36, min_periods=18).min().shift(1)
     breakout36 = (df['close'] - prev_high36) / (prev_high36 - prev_low36).replace(0, np.nan)
@@ -126,18 +137,28 @@ def compute_trend_score(bars):
     vwap = (df['close'] * df['volume']).cumsum() / df['volume'].replace(0, np.nan).cumsum()
     vwap_slope = vwap.pct_change(3)
 
+    bar_time = pd.to_datetime(df['date']).dt.strftime('%H:%M') if 'date' in df.columns else pd.Series('', index=df.index)
+    morning_close = df['close'].where(bar_time <= '11:30')
+    afternoon_close = df['close'].where(bar_time >= '13:00')
+    morning_start = morning_close.dropna().iloc[0] if morning_close.notna().any() else np.nan
+    afternoon_start = afternoon_close.dropna().iloc[0] if afternoon_close.notna().any() else np.nan
+    mmt_am = morning_close / morning_start - 1 if not np.isnan(morning_start) else pd.Series(np.nan, index=df.index)
+    mmt_am = mmt_am.ffill()
+    mmt_pm = afternoon_close / afternoon_start - 1 if not np.isnan(afternoon_start) else pd.Series(np.nan, index=df.index)
+    mmt_am_pm_diff = mmt_am - mmt_pm
+
     opening_high = df['high'].iloc[:6].max()
     opening_low = df['low'].iloc[:6].min()
     opening_width = opening_high - opening_low
     opening_break_down = (opening_low - df['close']) / opening_width if opening_width != 0 else np.nan
 
     selected = pd.DataFrame({
-        'opening_range_break_down': -opening_break_down,
-        'breakout_36': breakout36,
-        'macd': macd,
-        'ret_18': ret18,
-        'intraday_vwap_slope': vwap_slope,
-        'ret_24': ret24,
+        'mmt_am_pm_diff': mmt_am_pm_diff,
+        'opening_range_break_down': opening_break_down,
+        'breakout_36': -breakout36,
+        'macd': -macd,
+        'ret_18': -ret18,
+        'intraday_vwap_slope': -vwap_slope,
     })
     z = selected.apply(rolling_zscore)
     score = z.iloc[-1].mean()

@@ -6,6 +6,7 @@ import pandas as pd
 
 from im_strategy.plotting import (
     RoadshowTheme,
+    plot_factor_metric_matrix,
     plot_institutional_bar,
     plot_institutional_heatmap,
     plot_institutional_line,
@@ -39,8 +40,28 @@ class PlottingTest(unittest.TestCase):
                 subtitle="Neutralized",
                 theme=theme,
             )
+            plot_factor_metric_matrix(
+                pd.DataFrame(
+                    {
+                        "factor": ["factor_a", "factor_b"],
+                        "ic_mean": [0.03, -0.02],
+                        "icir": [0.5, -0.4],
+                        "long_short_annual_return": [0.12, -0.08],
+                        "long_short_sharpe": [1.2, -0.7],
+                        "long_excess_annual_return": [0.06, -0.03],
+                        "long_excess_sharpe": [0.8, -0.2],
+                        "long_excess_max_drawdown": [-0.04, -0.08],
+                        "long_excess_win_rate": [0.55, 0.48],
+                        "turnover_rate": [0.4, 0.35],
+                    }
+                ),
+                out / "factor_metrics",
+                title="Factor Performance Matrix",
+                subtitle="Roadshow metrics",
+                theme=theme,
+            )
 
-            for stem in ["bar", "line", "heatmap"]:
+            for stem in ["bar", "line", "heatmap", "factor_metrics"]:
                 png = out / f"{stem}.png"
                 svg = out / f"{stem}.svg"
                 self.assertTrue(png.exists(), stem)

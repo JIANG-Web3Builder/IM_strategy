@@ -1,6 +1,6 @@
 # 图表索引
 
-以下图表为最终深色量化科技主题PNG输出，适合直接查看和放入PPT。
+以下图表为最终深色量化科技主题 PNG 输出，适合直接查看和放入路演材料。
 
 ## Roadshow Research Dashboard
 
@@ -17,6 +17,10 @@
 ## Roadshow Top Single Factor Returns
 
 ![roadshow_top_single_factor_returns](D:/IM_strategy/reports/charts/roadshow_top_single_factor_returns.png)
+
+## Roadshow Factor Performance Matrix
+
+![roadshow_factor_performance_matrix](D:/IM_strategy/reports/charts/roadshow_factor_performance_matrix.png)
 
 ## Roadshow Correlation Heatmap Neutralized
 

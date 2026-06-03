@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
 
 import matplotlib
@@ -6,6 +7,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
 import numpy as np
 import pandas as pd
 import seaborn as sns
@@ -122,21 +124,124 @@ def plot_institutional_bar(values, output_base, title, subtitle="", theme=None, 
 def plot_institutional_line(series_map, output_base, title, subtitle="", theme=None, ylabel="", baseline=True):
     theme = setup_theme(theme)
     fig, ax = plt.subplots(figsize=(12.5, 6.2))
+    has_datetime_x = False
 
     for idx, (name, values) in enumerate(series_map.items()):
         s = pd.Series(values).replace([np.inf, -np.inf], np.nan).dropna()
         if s.empty:
             continue
+        idx_values = pd.Index(s.index)
+        if pd.api.types.is_datetime64_any_dtype(idx_values) or any(isinstance(x, (pd.Timestamp, datetime, date)) for x in idx_values[:3]):
+            s.index = pd.to_datetime(s.index)
+            has_datetime_x = True
         ax.plot(s.index, s.values, linewidth=2.2, color=theme.palette[idx % len(theme.palette)], label=_clean_factor_name(name))
 
     if baseline:
         ax.axhline(0, color=theme.gray, linewidth=1, alpha=0.65)
+    if has_datetime_x:
+        locator = mdates.AutoDateLocator(minticks=5, maxticks=9)
+        ax.xaxis.set_major_locator(locator)
+        ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
     ax.set_ylabel(ylabel, fontsize=10, color=theme.gray)
     ax.legend(loc="upper left", frameon=False, ncol=2, fontsize=9)
     legend = ax.get_legend()
     if legend is not None:
         for text in legend.get_texts():
             text.set_color(theme.text)
+    _decorate(ax, title, subtitle, theme)
+    save_figure(fig, output_base, theme)
+
+
+def _format_metric_value(column, value):
+    if pd.isna(value):
+        return ""
+    if column in {
+        "long_short_annual_return",
+        "long_excess_annual_return",
+        "long_excess_max_drawdown",
+        "long_excess_win_rate",
+        "turnover_rate",
+    }:
+        return f"{value:.1%}"
+    if column == "ic_mean":
+        return f"{value:.3f}"
+    return f"{value:.2f}"
+
+
+def plot_factor_metric_matrix(metrics, output_base, title, subtitle="", theme=None, max_factors=12):
+    theme = setup_theme(theme)
+    metric_cols = [
+        "ic_mean",
+        "icir",
+        "long_short_annual_return",
+        "long_short_sharpe",
+        "long_excess_annual_return",
+        "long_excess_sharpe",
+        "long_excess_max_drawdown",
+        "long_excess_win_rate",
+        "turnover_rate",
+    ]
+    available = [col for col in metric_cols if col in metrics.columns]
+    if not available:
+        available = [col for col in metrics.columns if col != "factor"]
+    view = metrics.copy()
+    if "factor" in view.columns:
+        sort_col = "long_short_sharpe" if "long_short_sharpe" in view.columns else available[0]
+        view = view.sort_values(sort_col, key=lambda s: s.abs(), ascending=False).head(max_factors)
+        view = view.set_index("factor")
+    else:
+        view = view.head(max_factors)
+    view = view[available].astype(float)
+    annotations = view.copy()
+    for col in annotations.columns:
+        annotations[col] = annotations[col].map(lambda value, c=col: _format_metric_value(c, value))
+
+    scaled = view.copy()
+    for col in scaled.columns:
+        denom = scaled[col].abs().max()
+        scaled[col] = scaled[col] / denom if denom and not pd.isna(denom) else 0.0
+    scaled.index = [_clean_factor_name(x) for x in scaled.index]
+    scaled.columns = [
+        {
+            "ic_mean": "IC Mean",
+            "icir": "ICIR",
+            "long_short_annual_return": "L/S Ann.",
+            "long_short_sharpe": "L/S Sharpe",
+            "long_excess_annual_return": "Long Excess Ann.",
+            "long_excess_sharpe": "Long Excess Sharpe",
+            "long_excess_max_drawdown": "Long Excess MDD",
+            "long_excess_win_rate": "Long Excess Win",
+            "turnover_rate": "Turnover",
+        }.get(col, col)
+        for col in scaled.columns
+    ]
+    annotations.index = scaled.index
+    annotations.columns = scaled.columns
+
+    fig_w = max(13.5, 1.35 * len(scaled.columns) + 4)
+    fig_h = max(6.8, 0.5 * len(scaled.index) + 2.5)
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
+    cmap = sns.diverging_palette(350, 210, s=92, l=58, center="dark", as_cmap=True)
+    sns.heatmap(
+        scaled,
+        ax=ax,
+        cmap=cmap,
+        center=0,
+        vmin=-1,
+        vmax=1,
+        annot=annotations,
+        fmt="",
+        linewidths=0.55,
+        linecolor=theme.background,
+        cbar_kws={"shrink": 0.72, "label": "Column-normalized strength"},
+        annot_kws={"fontsize": 8.2, "color": theme.text},
+    )
+    ax.collections[0].colorbar.ax.yaxis.label.set_color(theme.gray)
+    ax.collections[0].colorbar.ax.tick_params(colors=theme.gray)
+    ax.set_xlabel("")
+    ax.set_ylabel("")
+    ax.tick_params(axis="x", rotation=25)
+    ax.tick_params(axis="y", rotation=0)
     _decorate(ax, title, subtitle, theme)
     save_figure(fig, output_base, theme)
 

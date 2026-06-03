@@ -10,8 +10,10 @@ from im_strategy.research import (
     WIDE_FACTOR_COLUMNS,
     add_forward_returns,
     build_cost_aware_equity_curve,
+    compute_factor_performance_metrics,
     compute_factor_correlation,
     compute_factor_ic_summary,
+    spearman_corr,
     compute_single_factor_signal_returns,
     compute_wide_factor_library,
     data_diagnostics,
@@ -30,6 +32,7 @@ from im_strategy.plotting import (
     plot_institutional_heatmap,
     plot_institutional_line,
     plot_institutional_quantile_curves,
+    plot_factor_metric_matrix,
     plot_kpi_dashboard,
 )
 
@@ -39,6 +42,7 @@ REPORT_DIR = ROOT / "reports"
 CHART_DIR = REPORT_DIR / "charts"
 PRIMARY_HORIZON = 6
 HORIZONS = (1, 2, 3, 6)
+INITIAL_CAPITAL = 1_000_000
 
 
 def md_table(df, max_rows=12, float_digits=6):
@@ -67,7 +71,7 @@ def sample_filter(df, name):
 
 
 def write_chart_index(chart_paths):
-    rows = ["# 图表索引", "", "以下图表为最终深色量化科技主题PNG输出，适合直接查看和放入PPT。", ""]
+    rows = ["# 图表索引", "", "以下图表为最终深色量化科技主题 PNG 输出，适合直接查看和放入路演材料。", ""]
     for path in chart_paths:
         png = path.with_suffix(".png")
         rows.append(f"## {path.stem.replace('_', ' ').title()}")
@@ -91,10 +95,17 @@ def build_scores_and_backtests(
     threshold=0.8,
     stop_loss_pct=0.006,
     trailing_stop_pct=0.012,
+    min_entry_bar=1,
+    force_entry_if_no_trade=False,
+    force_entry_time="14:50",
 ):
     scored = research.copy()
     scored["trend_score"] = scored[selected].mean(axis=1)
+    scored["bar_index"] = scored.groupby("session_date").cumcount() + 1
     signaled = make_threshold_signal(scored, long_threshold=threshold, short_threshold=-threshold)
+    entry_allowed = scored["bar_index"] >= min_entry_bar
+    signaled["long_signal"] = signaled["long_signal"].where(entry_allowed, 0)
+    signaled["short_signal"] = signaled["short_signal"].where(entry_allowed, 0)
     long_bt = run_cost_aware_intraday_backtest(
         signaled,
         signal_col="long_signal",
@@ -102,6 +113,9 @@ def build_scores_and_backtests(
         stop_loss_pct=stop_loss_pct,
         trailing_stop_pct=trailing_stop_pct,
         force_exit_time="14:55",
+        no_entry_after="14:45",
+        force_entry_if_no_trade=force_entry_if_no_trade,
+        force_entry_time=force_entry_time,
         multiplier=200,
         commission_rate=0.000023,
         slippage_points=0.4,
@@ -114,6 +128,9 @@ def build_scores_and_backtests(
         stop_loss_pct=stop_loss_pct,
         trailing_stop_pct=trailing_stop_pct,
         force_exit_time="14:55",
+        no_entry_after="14:45",
+        force_entry_if_no_trade=force_entry_if_no_trade,
+        force_entry_time=force_entry_time,
         multiplier=200,
         commission_rate=0.000023,
         slippage_points=0.4,
@@ -129,37 +146,60 @@ def build_scores_and_backtests(
 
 
 def optimize_backtest_params(train_research, selected):
-    candidates = []
-    for threshold in [0.75, 1.0, 1.25]:
-        for stop_loss_pct in [0.006, 0.008]:
-            for trailing_stop_pct in [0.012, 0.016]:
-                _, long_bt, short_bt, metrics = build_scores_and_backtests(
-                    train_research,
-                    selected,
-                    threshold=threshold,
-                    stop_loss_pct=stop_loss_pct,
-                    trailing_stop_pct=trailing_stop_pct,
-                )
-                total_net = metrics["total_net_pnl"].sum()
-                total_cost = metrics["total_cost"].sum()
-                trade_count = metrics["trade_count"].sum()
-                pl_ratio = metrics["profit_loss_ratio"].mean()
-                max_dd = metrics["max_drawdown"].min()
-                candidates.append(
-                    {
-                        "threshold": threshold,
-                        "stop_loss_pct": stop_loss_pct,
-                        "trailing_stop_pct": trailing_stop_pct,
-                        "train_total_net_pnl": total_net,
-                        "train_total_cost": total_cost,
-                        "train_trade_count": trade_count,
-                        "train_mean_profit_loss_ratio": pl_ratio,
-                        "train_max_drawdown": max_dd,
-                        "selection_objective": total_net + max_dd * 0.25,
-                    }
-                )
-    table = pd.DataFrame(candidates).sort_values("selection_objective", ascending=False)
-    return table.iloc[0].to_dict(), table
+    def evaluate(force_entry_options):
+        candidates = []
+        for force_entry_if_no_trade in force_entry_options:
+            for min_entry_bar in [1, 13]:
+                for threshold in [0.5, 0.75, 1.0, 1.25]:
+                    for stop_loss_pct in [0.006, 0.008]:
+                        for trailing_stop_pct in [0.012, 0.016]:
+                            _, long_bt, short_bt, metrics = build_scores_and_backtests(
+                                train_research,
+                                selected,
+                                threshold=threshold,
+                                stop_loss_pct=stop_loss_pct,
+                                trailing_stop_pct=trailing_stop_pct,
+                                min_entry_bar=min_entry_bar,
+                                force_entry_if_no_trade=force_entry_if_no_trade,
+                            )
+                            total_net = metrics["total_net_pnl"].sum()
+                            total_cost = metrics["total_cost"].sum()
+                            trade_count = metrics["trade_count"].sum()
+                            pl_ratio = metrics["profit_loss_ratio"].mean()
+                            max_dd = metrics["max_drawdown"].min()
+                            min_avg_trades = metrics["avg_trades_per_day"].min()
+                            max_avg_trades = metrics["avg_trades_per_day"].max()
+                            signal_valid = (min_avg_trades >= 1.0) and (max_avg_trades <= 6.0)
+                            fallback_penalty = 250000 if force_entry_if_no_trade else 0
+                            candidates.append(
+                                {
+                                    "min_entry_bar": min_entry_bar,
+                                    "threshold": threshold,
+                                    "stop_loss_pct": stop_loss_pct,
+                                    "trailing_stop_pct": trailing_stop_pct,
+                                    "force_entry_if_no_trade": force_entry_if_no_trade,
+                                    "force_entry_time": "14:50",
+                                    "train_total_net_pnl": total_net,
+                                    "train_total_cost": total_cost,
+                                    "train_trade_count": trade_count,
+                                    "train_min_avg_trades_per_day": min_avg_trades,
+                                    "train_max_avg_trades_per_day": max_avg_trades,
+                                    "signal_count_valid": signal_valid,
+                                    "train_mean_profit_loss_ratio": pl_ratio,
+                                    "train_max_drawdown": max_dd,
+                                    "selection_objective": total_net + max_dd * 0.25 + (1000000 if signal_valid else 0) - fallback_penalty,
+                                }
+                            )
+        return pd.DataFrame(candidates)
+
+    natural_table = evaluate([False])
+    table = natural_table
+    if not natural_table["signal_count_valid"].any():
+        table = pd.concat([natural_table, evaluate([True])], ignore_index=True)
+    table = table.sort_values("selection_objective", ascending=False)
+    valid = table[table["signal_count_valid"]]
+    winner = valid.iloc[0] if not valid.empty else table.iloc[0]
+    return winner.to_dict(), table
 
 
 def main():
@@ -208,6 +248,20 @@ def main():
     train_ic_h2 = neutral_ic[(neutral_ic["sample"] == "train_2024_2025") & (neutral_ic["horizon"] == PRIMARY_HORIZON)]
     train_ret = single_returns[single_returns["sample"] == "train_2024_2025"]
     selected, selection_score = select_candidate_factors(train_ic_h2, train_ret, corr_neutral, horizon=PRIMARY_HORIZON)
+    performance_factors = list(dict.fromkeys(selection_score.head(24)["factor"].tolist() + selected))
+    performance_parts = []
+    for sample in ["full", "train_2024_2025", "test_2026"]:
+        sample_neu = sample_filter(neutralized, sample)
+        perf = compute_factor_performance_metrics(
+            sample_neu,
+            [f"neu_{f}" for f in performance_factors],
+            f"future_ret_{PRIMARY_HORIZON}",
+            periods_per_year=252,
+        )
+        perf["factor"] = perf["factor"].str.replace("neu_", "", regex=False)
+        perf.insert(0, "sample", sample)
+        performance_parts.append(perf)
+    factor_performance = pd.concat(performance_parts, ignore_index=True)
     direction_map = (
         selection_score.set_index("factor")["direction"].reindex(selected).fillna(1.0).to_dict()
     )
@@ -238,6 +292,9 @@ def main():
         threshold=best_params["threshold"],
         stop_loss_pct=best_params["stop_loss_pct"],
         trailing_stop_pct=best_params["trailing_stop_pct"],
+        min_entry_bar=int(best_params["min_entry_bar"]),
+        force_entry_if_no_trade=bool(best_params.get("force_entry_if_no_trade", False)),
+        force_entry_time=best_params.get("force_entry_time", "14:50"),
     )
     test_score_input = sample_filter(score_input, "test_2026")
     _, test_long_bt, test_short_bt, test_metrics = build_scores_and_backtests(
@@ -246,11 +303,14 @@ def main():
         threshold=best_params["threshold"],
         stop_loss_pct=best_params["stop_loss_pct"],
         trailing_stop_pct=best_params["trailing_stop_pct"],
+        min_entry_bar=int(best_params["min_entry_bar"]),
+        force_entry_if_no_trade=bool(best_params.get("force_entry_if_no_trade", False)),
+        force_entry_time=best_params.get("force_entry_time", "14:50"),
     )
     test_metrics.insert(0, "sample", "test_2026")
     metrics.insert(0, "sample", "full")
-    long_curve = build_cost_aware_equity_curve(long_bt.trades)
-    short_curve = build_cost_aware_equity_curve(short_bt.trades)
+    long_curve = build_cost_aware_equity_curve(long_bt.trades, initial_capital=INITIAL_CAPITAL)
+    short_curve = build_cost_aware_equity_curve(short_bt.trades, initial_capital=INITIAL_CAPITAL)
 
     quantile_tables = []
     top_for_quantile = selection_score.head(10)["factor"].tolist()
@@ -263,6 +323,7 @@ def main():
     raw_ic.to_csv(REPORT_DIR / "factor_ic_raw.csv", index=False, encoding="utf-8-sig")
     neutral_ic.to_csv(REPORT_DIR / "factor_ic_neutralized.csv", index=False, encoding="utf-8-sig")
     single_returns.to_csv(REPORT_DIR / "single_factor_returns.csv", index=False, encoding="utf-8-sig")
+    factor_performance.to_csv(REPORT_DIR / "factor_performance_metrics.csv", index=False, encoding="utf-8-sig")
     selection_score.to_csv(REPORT_DIR / "factor_selection_score.csv", index=False, encoding="utf-8-sig")
     corr_raw.to_csv(REPORT_DIR / "factor_correlation_raw.csv", encoding="utf-8-sig")
     corr_neutral.to_csv(REPORT_DIR / "factor_correlation_neutralized.csv", encoding="utf-8-sig")
@@ -284,7 +345,7 @@ def main():
         pd.Series(dict(zip(top_rankic["factor"], top_rankic["rank_ic"]))),
         path,
         title="Top Neutralized RankIC",
-        subtitle="IM 5m factors, horizon = 2 bars, absolute leaders shown",
+        subtitle=f"IM 5m factors, horizon = {PRIMARY_HORIZON} bars, absolute leaders shown",
         theme=theme,
         xlabel="RankIC",
     )
@@ -305,6 +366,17 @@ def main():
     )
     chart_paths.append(path)
 
+    full_perf = factor_performance[factor_performance["sample"] == "full"].copy()
+    path = CHART_DIR / "roadshow_factor_performance_matrix"
+    plot_factor_metric_matrix(
+        full_perf.sort_values("long_short_sharpe", key=lambda s: s.abs(), ascending=False).head(12),
+        path,
+        title="Factor Performance Matrix",
+        subtitle="IC mean, ICIR, annualized long-short, long excess metrics and turnover; horizon = 6 bars",
+        theme=theme,
+    )
+    chart_paths.append(path)
+
     path = CHART_DIR / "roadshow_correlation_heatmap_neutralized"
     plot_institutional_heatmap(
         corr_neutral.loc[top_rankic["factor"], top_rankic["factor"]],
@@ -321,7 +393,7 @@ def main():
         if not daily.empty:
             factor_direction = float(selection_score.set_index("factor").loc[factor, "direction"])
             oriented = daily["long_short_return"].fillna(0) * factor_direction
-            cum_map[factor] = oriented.cumsum().tolist()
+            cum_map[factor] = pd.Series(oriented.cumsum().values, index=pd.to_datetime(daily["session_date"]))
     path = CHART_DIR / "roadshow_single_factor_cumulative_returns"
     plot_institutional_line(
         cum_map,
@@ -337,12 +409,15 @@ def main():
     for factor in selection_score.head(6)["factor"]:
         daily_ic = neutralized[["session_date", f"neu_{factor}", f"future_ret_{PRIMARY_HORIZON}"]].dropna()
         values = []
+        dates = []
         for _, group in daily_ic.groupby("session_date"):
             if len(group) >= 5:
-                values.append(group[f"neu_{factor}"].rank().corr(group[f"future_ret_{PRIMARY_HORIZON}"].rank()))
+                values.append(spearman_corr(group[f"neu_{factor}"], group[f"future_ret_{PRIMARY_HORIZON}"]))
+                dates.append(group["session_date"].iloc[0])
         if values:
             rolling = pd.Series(values).rolling(20, min_periods=5).mean().dropna()
-            ic_curve_map[factor] = rolling.tolist()
+            rolling.index = pd.to_datetime(pd.Series(dates).iloc[rolling.index])
+            ic_curve_map[factor] = rolling
     path = CHART_DIR / "roadshow_rankic_rolling_20d"
     plot_institutional_line(
         ic_curve_map,
@@ -357,10 +432,10 @@ def main():
     if not quantiles.empty:
         path = CHART_DIR / "roadshow_quantile_return_curves"
         plot_institutional_quantile_curves(
-            quantiles[quantiles["factor"].isin(top_for_quantile[:6])],
-            path,
-            title="Quantile Mean Future Return",
-            subtitle="Higher quantile means higher neutralized factor value, horizon = 2 bars",
+        quantiles[quantiles["factor"].isin(top_for_quantile[:6])],
+        path,
+        title="Quantile Mean Future Return",
+        subtitle=f"Higher quantile means higher neutralized factor value, horizon = {PRIMARY_HORIZON} bars",
             theme=theme,
         )
         chart_paths.append(path)
@@ -378,17 +453,17 @@ def main():
 
     curve_map = {}
     if not long_curve.empty:
-        curve_map["long net pnl"] = long_curve["cum_net_pnl"].tolist()
+        curve_map["long account equity"] = pd.Series(long_curve["account_equity"].values, index=pd.to_datetime(long_curve["date"]))
     if not short_curve.empty:
-        curve_map["short net pnl"] = short_curve["cum_net_pnl"].tolist()
+        curve_map["short account equity"] = pd.Series(short_curve["account_equity"].values, index=pd.to_datetime(short_curve["date"]))
     path = CHART_DIR / "roadshow_final_cost_aware_equity"
     plot_institutional_line(
         curve_map,
         path,
-        title="Final Cost-Aware Local Backtest Equity",
-        subtitle="One IM lot per signal, commission and slippage included, flat by 14:55",
+        title="Final Cost-Aware Account Equity",
+        subtitle="Initial capital CNY 1,000,000; one IM lot per signal; commission and slippage included; flat by 14:55",
         theme=theme,
-        ylabel="Cumulative net PnL, CNY",
+        ylabel="Account equity, CNY",
     )
     chart_paths.insert(1, path)
 
@@ -464,9 +539,11 @@ def main():
 - threshold: {best_params["threshold"]}
 - stop_loss_pct: {best_params["stop_loss_pct"]}
 - trailing_stop_pct: {best_params["trailing_stop_pct"]}
+- min_entry_bar: {int(best_params["min_entry_bar"])}
 - commission_rate: 0.000023
 - slippage_points: 0.4 per side
 - multiplier: 200
+- initial_capital: {INITIAL_CAPITAL}
 - quantity: 1 lot per signal
 - force_exit_time: 14:55
 
@@ -506,6 +583,100 @@ def main():
 - `reports/short_equity_curve.csv`
 """
 
+    perf_full = factor_performance[factor_performance["sample"] == "full"].sort_values(
+        "long_short_sharpe", key=lambda s: s.abs(), ascending=False
+    )
+    selected_perf = factor_performance[
+        (factor_performance["sample"] == "full") & (factor_performance["factor"].isin(selected))
+    ].sort_values("long_short_sharpe", key=lambda s: s.abs(), ascending=False)
+    report = f"""# IM 5分钟日内趋势因子研究报告
+
+## 数据与口径
+
+- 数据文件：`{DATA_PATH}`
+- 样本区间：{diag["start"]} 至 {diag["end"]}
+- 行数/交易日：{diag["rows"]}/{diag["days"]}
+- 合约字段：{diag["contracts"]}
+- 每日 bar 数量中位数/最小/最大：{diag["bars_per_day_median"]:.0f}/{diag["bars_per_day_min"]}/{diag["bars_per_day_max"]}
+- 候选因子数量：{len(WIDE_FACTOR_COLUMNS)}
+- 主预测周期：未来 {PRIMARY_HORIZON} 根 5 分钟 bar
+- 本地回测初始资金：{INITIAL_CAPITAL:,} 元
+
+本地数据为 `IM9999` 连续合约，仅用于研究和信号验证；聚宽实盘/回测脚本仍按任务要求交易 IM 当月合约，并在交割日切换至下月合约。
+
+## 因子扩展
+
+本轮参考 `factor_specs.csv`，新增了可由 5 分钟 K 线真实构造的分段动量、QRS 高低价回归、上下行波动、收益分布形状、价量相关、成交压力和头尾成交占比等因子。需要 tick、逐笔委托、盘口深度或集合竞价明细的因子没有硬造，只做了 K 线可观测近似。
+
+## 入选因子
+
+最终入选因子为：
+
+{", ".join(selected)}
+
+其中 `factor_mmt_am_pm_diff` 是本轮新增因子，替换了上一版组合里的 `factor_ret_24`。参数搜索仍优先使用自然信号；由于训练样本自然信号已满足日均 1-6 组，最终没有启用 14:54 兜底开仓。
+
+## 路演指标 Top
+
+{md_table(perf_full[["factor", "ic_mean", "icir", "long_short_annual_return", "long_short_sharpe", "long_excess_annual_return", "long_excess_sharpe", "long_excess_max_drawdown", "long_excess_win_rate", "turnover_rate", "n_days"]], max_rows=12, float_digits=4)}
+
+## 入选因子指标
+
+{md_table(selected_perf[["factor", "ic_mean", "icir", "long_short_annual_return", "long_short_sharpe", "long_excess_annual_return", "long_excess_sharpe", "long_excess_max_drawdown", "long_excess_win_rate", "turnover_rate", "n_days"]], max_rows=12, float_digits=4)}
+
+## 最终参数
+
+- threshold: {best_params["threshold"]}
+- stop_loss_pct: {best_params["stop_loss_pct"]}
+- trailing_stop_pct: {best_params["trailing_stop_pct"]}
+- min_entry_bar: {int(best_params["min_entry_bar"])}
+- force_entry_if_no_trade: {bool(best_params.get("force_entry_if_no_trade", False))}
+- force_entry_time: {best_params.get("force_entry_time", "14:50")}（本地 5 分钟 bar 代理；聚宽脚本预留 14:54 开关）
+- commission_rate: 0.000023
+- slippage_points: 0.4 per side
+- multiplier: 200
+- quantity: 1 lot per signal
+- force_exit_time: 14:55
+
+## 成本后回测结果
+
+### 全样本
+
+{md_table(metrics)}
+
+### 2026 测试样本
+
+{md_table(test_metrics)}
+
+## 图表
+
+- [图表索引](chart_index.md)
+- [研究仪表盘](charts/roadshow_research_dashboard.png)
+- [最终账户权益曲线](charts/roadshow_final_cost_aware_equity.png)
+- [因子路演指标矩阵](charts/roadshow_factor_performance_matrix.png)
+- [Top RankIC](charts/roadshow_top_rankic_neutralized.png)
+- [单因子多空收益 Top](charts/roadshow_top_single_factor_returns.png)
+- [中性化因子相关性热力图](charts/roadshow_correlation_heatmap_neutralized.png)
+- [单因子累计多空收益](charts/roadshow_single_factor_cumulative_returns.png)
+- [20 日滚动 RankIC](charts/roadshow_rankic_rolling_20d.png)
+- [分层收益曲线](charts/roadshow_quantile_return_curves.png)
+
+## 生成 CSV
+
+- `reports/factor_ic_raw.csv`
+- `reports/factor_ic_neutralized.csv`
+- `reports/factor_performance_metrics.csv`
+- `reports/single_factor_returns.csv`
+- `reports/factor_selection_score.csv`
+- `reports/factor_correlation_raw.csv`
+- `reports/factor_correlation_neutralized.csv`
+- `reports/factor_quantile_returns.csv`
+- `reports/backtest_metrics.csv`
+- `reports/backtest_metrics_test_2026.csv`
+- `reports/backtest_param_search_train.csv`
+- `reports/long_equity_curve.csv`
+- `reports/short_equity_curve.csv`
+"""
     (REPORT_DIR / "IM_factor_research_report.md").write_text(report, encoding="utf-8")
     print(f"Report written to {REPORT_DIR / 'IM_factor_research_report.md'}")
     print(f"Chart index written to {REPORT_DIR / 'chart_index.md'}")

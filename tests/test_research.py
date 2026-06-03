@@ -6,6 +6,7 @@ import pandas as pd
 from im_strategy.research import (
     add_forward_returns,
     build_cost_aware_equity_curve,
+    compute_factor_performance_metrics,
     compute_daily_factor_ic,
     compute_factor_correlation,
     compute_ic_table,
@@ -164,6 +165,56 @@ class ResearchTest(unittest.TestCase):
         self.assertTrue((result.trades["total_cost"] > 0).all())
         self.assertTrue((result.trades["exit_time"].dt.time <= pd.Timestamp("10:15").time()).all())
         self.assertIn("total_net_pnl", result.metrics.index)
+        self.assertIn("avg_trades_per_day", result.metrics.index)
+
+    def test_cost_aware_intraday_backtest_can_force_last_entry_once(self):
+        bars = pd.DataFrame(
+            [
+                {
+                    "datetime": pd.Timestamp("2024-01-02 14:45"),
+                    "open": 100.0,
+                    "high": 100.5,
+                    "low": 99.5,
+                    "close": 100.0,
+                    "volume": 100,
+                    "signal": 0,
+                },
+                {
+                    "datetime": pd.Timestamp("2024-01-02 14:50"),
+                    "open": 101.0,
+                    "high": 101.5,
+                    "low": 100.5,
+                    "close": 101.0,
+                    "volume": 120,
+                    "signal": 0,
+                },
+                {
+                    "datetime": pd.Timestamp("2024-01-02 14:55"),
+                    "open": 102.0,
+                    "high": 102.5,
+                    "low": 101.5,
+                    "close": 102.0,
+                    "volume": 140,
+                    "signal": 0,
+                },
+            ]
+        )
+
+        result = run_cost_aware_intraday_backtest(
+            bars,
+            signal_col="signal",
+            direction="long",
+            force_exit_time="14:55",
+            no_entry_after="14:45",
+            force_entry_if_no_trade=True,
+            force_entry_time="14:50",
+            quantity=1,
+        )
+
+        self.assertEqual(len(result.trades), 1)
+        self.assertEqual(result.trades.iloc[0]["entry_time"], pd.Timestamp("2024-01-02 14:50"))
+        self.assertEqual(result.trades.iloc[0]["exit_time"], pd.Timestamp("2024-01-02 14:55"))
+        self.assertEqual(result.trades.iloc[0]["exit_reason"], "force_exit")
 
     def test_cost_aware_equity_curve_has_daily_net_pnl(self):
         trades = pd.DataFrame(
@@ -173,21 +224,29 @@ class ResearchTest(unittest.TestCase):
             }
         )
 
-        curve = build_cost_aware_equity_curve(trades)
+        curve = build_cost_aware_equity_curve(trades, initial_capital=1_000_000)
 
-        self.assertEqual(list(curve["cum_net_pnl"]), [100.0, 50.0])
+        self.assertEqual(list(curve["cum_net_pnl"]), [0.0, 100.0, 50.0])
+        self.assertEqual(list(curve["account_equity"]), [1_000_000.0, 1_000_100.0, 1_000_050.0])
         self.assertIn("drawdown", curve.columns)
+        self.assertIn("drawdown_pct", curve.columns)
+        self.assertTrue(pd.api.types.is_datetime64_any_dtype(pd.to_datetime(curve["date"])))
 
     def test_wide_factor_library_has_many_im_technical_factors(self):
         df = compute_wide_factor_library(sample_bars())
         factors = [c for c in df.columns if c.startswith("factor_")]
 
-        self.assertGreaterEqual(len(factors), 50)
+        self.assertGreaterEqual(len(factors), 70)
         self.assertIn("factor_rsi_6", factors)
         self.assertIn("factor_oi_change_3", factors)
         self.assertIn("factor_amihud_12", factors)
         self.assertIn("factor_ret_36", factors)
         self.assertIn("factor_vol_compress_break_24", factors)
+        self.assertIn("factor_qrs_beta_24", factors)
+        self.assertIn("factor_up_down_vol_ratio_24", factors)
+        self.assertIn("factor_corr_ret_volume_24", factors)
+        self.assertIn("factor_shape_skew_24", factors)
+        self.assertIn("factor_tail_volume_share", factors)
 
     def test_normalize_and_neutralize_factors(self):
         df = compute_wide_factor_library(sample_bars())
@@ -210,6 +269,27 @@ class ResearchTest(unittest.TestCase):
         self.assertIn("rank_ic", daily.columns)
         self.assertIn("long_short_return", single.columns)
         self.assertGreater(len(single), 0)
+
+    def test_factor_performance_metrics_has_roadshow_columns(self):
+        df = compute_wide_factor_library(sample_bars())
+        factor = "factor_close_pos_12"
+        df = add_forward_returns(df, horizons=(1,))
+
+        metrics = compute_factor_performance_metrics(df, [factor], "future_ret_1", periods_per_year=252)
+
+        expected = {
+            "ic_mean",
+            "icir",
+            "long_short_annual_return",
+            "long_short_sharpe",
+            "long_excess_annual_return",
+            "long_excess_sharpe",
+            "long_excess_max_drawdown",
+            "long_excess_win_rate",
+            "turnover_rate",
+        }
+        self.assertTrue(expected.issubset(metrics.columns))
+        self.assertEqual(metrics.loc[0, "factor"], factor)
 
     def test_plot_bar_svg_writes_svg_file(self):
         import tempfile
