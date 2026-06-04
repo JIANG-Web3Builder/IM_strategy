@@ -278,6 +278,8 @@ class ResearchTest(unittest.TestCase):
         metrics = compute_factor_performance_metrics(df, [factor], "future_ret_1", periods_per_year=252)
 
         expected = {
+            "pooled_ic",
+            "pooled_rank_ic",
             "ic_mean",
             "icir",
             "long_short_annual_return",
@@ -290,6 +292,28 @@ class ResearchTest(unittest.TestCase):
         }
         self.assertTrue(expected.issubset(metrics.columns))
         self.assertEqual(metrics.loc[0, "factor"], factor)
+
+    def test_factor_performance_metrics_distinguishes_pooled_and_daily_rankic(self):
+        rows = []
+        for day, factor_offset, returns in [
+            ("2024-01-02", 0, [0.00, 0.01, 0.02, 0.03, 0.04]),
+            ("2024-01-03", 1, [0.05, 0.04, 0.03, 0.02, 0.01]),
+        ]:
+            for i, future_ret in enumerate(returns):
+                rows.append(
+                    {
+                        "datetime": pd.Timestamp(f"{day} 09:35") + pd.Timedelta(minutes=5 * i),
+                        "session_date": pd.Timestamp(day).date(),
+                        "factor_test": i + factor_offset,
+                        "future_ret_1": future_ret,
+                    }
+                )
+        df = pd.DataFrame(rows)
+
+        metrics = compute_factor_performance_metrics(df, ["factor_test"], "future_ret_1", quantiles=5)
+
+        self.assertAlmostEqual(metrics.loc[0, "ic_mean"], 0.0, places=8)
+        self.assertGreater(metrics.loc[0, "pooled_rank_ic"], 0.0)
 
     def test_plot_bar_svg_writes_svg_file(self):
         import tempfile

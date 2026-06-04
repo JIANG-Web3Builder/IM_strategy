@@ -24,6 +24,8 @@ class StrategyStaticTest(unittest.TestCase):
 
         self.assert_required_entrypoints(tree)
         self.assertIn("time(14, 55)", text)
+        self.assertIn("if has_long_position(context, g.trade_contract):", text)
+        self.assertNotIn("context.portfolio.positions[contract]", text)
         self.assertIn("time(14, 54)", text)
         self.assertIn("g.force_entry_if_no_trade = False", text)
         self.assertIn("order(g.trade_contract, 1, side='long')", text)
@@ -43,6 +45,8 @@ class StrategyStaticTest(unittest.TestCase):
 
         self.assert_required_entrypoints(tree)
         self.assertIn("time(14, 55)", text)
+        self.assertIn("if has_short_position(context, g.trade_contract):", text)
+        self.assertNotIn("context.portfolio.positions[contract]", text)
         self.assertIn("time(14, 54)", text)
         self.assertIn("g.force_entry_if_no_trade = False", text)
         self.assertIn("order(g.trade_contract, 1, side='short')", text)
@@ -56,6 +60,36 @@ class StrategyStaticTest(unittest.TestCase):
         self.assertNotIn("'ret_24': ret24", text)
         self.assertIn("get_future_contracts('IM'", text)
         self.assertIn("get_security_info(front).end_date == today", text)
+
+    def test_two_factor_long_strategy_uses_only_best_two_factors(self):
+        text, tree = self.read_strategy("im_two_factor_long_strategy.py")
+
+        self.assert_required_entrypoints(tree)
+        self.assertIn("if has_long_position(context, g.trade_contract):", text)
+        self.assertNotIn("context.portfolio.positions[contract]", text)
+        self.assertIn("order(g.trade_contract, 1, side='long')", text)
+        self.assertNotIn("side='short'", text)
+        self.assertIn("'mmt_am_pm_diff': mmt_am_pm_diff", text)
+        self.assertIn("'opening_range_break_down': opening_break_down", text)
+        self.assertNotIn("'breakout_36'", text)
+        self.assertNotIn("'macd'", text)
+        self.assertNotIn("'ret_18'", text)
+        self.assertNotIn("'intraday_vwap_slope'", text)
+
+    def test_two_factor_short_strategy_uses_only_best_two_factors(self):
+        text, tree = self.read_strategy("im_two_factor_short_strategy.py")
+
+        self.assert_required_entrypoints(tree)
+        self.assertIn("if has_short_position(context, g.trade_contract):", text)
+        self.assertNotIn("context.portfolio.positions[contract]", text)
+        self.assertIn("order(g.trade_contract, 1, side='short')", text)
+        self.assertNotIn("side='long'", text)
+        self.assertIn("'mmt_am_pm_diff': mmt_am_pm_diff", text)
+        self.assertIn("'opening_range_break_down': opening_break_down", text)
+        self.assertNotIn("'breakout_36'", text)
+        self.assertNotIn("'macd'", text)
+        self.assertNotIn("'ret_18'", text)
+        self.assertNotIn("'intraday_vwap_slope'", text)
 
 
 if __name__ == "__main__":

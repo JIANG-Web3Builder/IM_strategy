@@ -1042,12 +1042,17 @@ def compute_factor_performance_metrics(df, factors, return_col, quantiles=5, per
     rows = []
     for factor in factors:
         daily_ic = compute_daily_factor_ic(df, factor, return_col)
+        valid = df[[factor, return_col]].replace([np.inf, -np.inf], np.nan).dropna()
+        pooled_ic = pearson_corr(valid[factor], valid[return_col]) if not valid.empty else np.nan
+        pooled_rank_ic = spearman_corr(valid[factor], valid[return_col]) if not valid.empty else np.nan
         rank_std = daily_ic["rank_ic"].std(ddof=1) if not daily_ic.empty else np.nan
         daily_returns = compute_single_factor_signal_returns(df, factor, return_col, quantiles=quantiles)
         if daily_returns.empty:
             rows.append(
                 {
                     "factor": factor,
+                    "pooled_ic": pooled_ic,
+                    "pooled_rank_ic": pooled_rank_ic,
                     "ic_mean": daily_ic["rank_ic"].mean() if not daily_ic.empty else np.nan,
                     "icir": np.nan,
                     "long_short_annual_return": np.nan,
@@ -1066,6 +1071,8 @@ def compute_factor_performance_metrics(df, factors, return_col, quantiles=5, per
         rows.append(
             {
                 "factor": factor,
+                "pooled_ic": pooled_ic,
+                "pooled_rank_ic": pooled_rank_ic,
                 "ic_mean": daily_ic["rank_ic"].mean() if not daily_ic.empty else np.nan,
                 "icir": daily_ic["rank_ic"].mean() / rank_std if rank_std and not np.isnan(rank_std) else np.nan,
                 "long_short_annual_return": _annualized_return(long_short, periods_per_year),

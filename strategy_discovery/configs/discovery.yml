@@ -1,0 +1,37 @@
+data:
+  one_min_path: data/jq_im_1m.csv
+  five_min_path: data/jq_im_5m.csv
+  holdout_start: "2026-01-01"
+
+output:
+  results_dir: strategy_discovery/results
+  reports_dir: strategy_discovery/reports
+
+walk_forward:
+  train_days: 120
+  validation_days: 20
+
+model:
+  alpha: 10.0
+  horizon: 6
+
+search:
+  thresholds: [0.4, 0.5, 0.6, 0.75, 1.0]
+  min_entry_bars: [1, 7, 13, 19]
+  stop_loss_pct: [0.004, 0.006, 0.008, 0.01]
+  trailing_stop_pct: [0.01, 0.012, 0.016, 0.02]
+
+selection:
+  min_avg_trades_per_day: 1.0
+  max_avg_trades_per_day: 6.0
+  min_profit_loss_ratio: 1.0
+  max_drawdown_floor: -350000.0
+
+backtest:
+  force_exit_time: "14:55"
+  no_entry_after: "14:45"
+  multiplier: 200
+  commission_rate: 0.000023
+  slippage_points: 0.4
+  quantity: 1
+
