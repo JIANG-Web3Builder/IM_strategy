@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from im_strategy import plotting
 from im_strategy.plotting import (
     RoadshowTheme,
     plot_factor_metric_matrix,
@@ -14,6 +15,12 @@ from im_strategy.plotting import (
 
 
 class PlottingTest(unittest.TestCase):
+    def test_factor_metric_matrix_labels_make_diagnostic_units_explicit(self):
+        self.assertEqual(plotting._metric_display_label("pooled_rank_ic"), "Pooled RankIC")
+        self.assertEqual(plotting._metric_display_label("ic_mean"), "Daily RankIC Mean")
+        self.assertEqual(plotting._metric_display_label("long_short_sharpe"), "L/S Diagnostic IR")
+        self.assertEqual(plotting._metric_display_label("long_excess_sharpe"), "Long Excess Diagnostic IR")
+
     def test_institutional_charts_write_png_only(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             out = Path(tmpdir)

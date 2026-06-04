@@ -46,7 +46,8 @@ def market_open(context):
         g.trade_contract = select_im_contract(context)
 
     if now_time >= time(14, 55):
-        close_long(g.trade_contract)
+        if has_long_position(context, g.trade_contract):
+            close_long(g.trade_contract)
         g.entry_price = None
         g.best_price = None
         return
@@ -201,10 +202,18 @@ def has_long_position(context, contract):
 
 
 def context_position(context, contract):
+    positions = getattr(context.portfolio, 'positions', {})
     try:
-        return context.portfolio.positions[contract]
+        if contract in positions:
+            return positions[contract]
     except Exception:
-        return None
+        pass
+    if hasattr(positions, 'get'):
+        try:
+            return positions.get(contract, None)
+        except Exception:
+            return None
+    return None
 
 
 def close_long(contract):

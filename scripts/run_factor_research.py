@@ -372,7 +372,7 @@ def main():
         full_perf.sort_values("long_short_sharpe", key=lambda s: s.abs(), ascending=False).head(12),
         path,
         title="Factor Performance Matrix",
-        subtitle="IC mean, ICIR, annualized long-short, long excess metrics and turnover; horizon = 6 bars",
+        subtitle="Pooled RankIC, daily RankIC mean/IR, and annualized single-factor diagnostic returns; horizon = 6 bars",
         theme=theme,
     )
     chart_paths.append(path)
@@ -589,6 +589,20 @@ def main():
     selected_perf = factor_performance[
         (factor_performance["sample"] == "full") & (factor_performance["factor"].isin(selected))
     ].sort_values("long_short_sharpe", key=lambda s: s.abs(), ascending=False)
+    performance_report_cols = [
+        "factor",
+        "pooled_rank_ic",
+        "ic_mean",
+        "icir",
+        "long_short_annual_return",
+        "long_short_sharpe",
+        "long_excess_annual_return",
+        "long_excess_sharpe",
+        "long_excess_max_drawdown",
+        "long_excess_win_rate",
+        "turnover_rate",
+        "n_days",
+    ]
     report = f"""# IM 5分钟日内趋势因子研究报告
 
 ## 数据与口径
@@ -618,11 +632,13 @@ def main():
 
 ## 路演指标 Top
 
-{md_table(perf_full[["factor", "ic_mean", "icir", "long_short_annual_return", "long_short_sharpe", "long_excess_annual_return", "long_excess_sharpe", "long_excess_max_drawdown", "long_excess_win_rate", "turnover_rate", "n_days"]], max_rows=12, float_digits=4)}
+口径提示：`pooled_rank_ic` 是全样本 Spearman RankIC，更接近常见 IC 量级；`ic_mean` 是按交易日分组后的日内 RankIC 均值。`long_short_sharpe` 和 `long_excess_sharpe` 是单因子分位组合的诊断 IR，使用重叠的未来 {PRIMARY_HORIZON} 根 5 分钟收益年化，不等同于带撮合、成本和仓位约束的最终策略 Sharpe。
+
+{md_table(perf_full[performance_report_cols], max_rows=12, float_digits=4)}
 
 ## 入选因子指标
 
-{md_table(selected_perf[["factor", "ic_mean", "icir", "long_short_annual_return", "long_short_sharpe", "long_excess_annual_return", "long_excess_sharpe", "long_excess_max_drawdown", "long_excess_win_rate", "turnover_rate", "n_days"]], max_rows=12, float_digits=4)}
+{md_table(selected_perf[performance_report_cols], max_rows=12, float_digits=4)}
 
 ## 最终参数
 

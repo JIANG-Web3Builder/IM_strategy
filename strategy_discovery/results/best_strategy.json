@@ -1,0 +1,27 @@
+{
+  "status": "ok",
+  "threshold": 0.75,
+  "min_entry_bar": 19,
+  "stop_loss_pct": 0.006,
+  "trailing_stop_pct": 0.016,
+  "feature_count": 101,
+  "walk_forward": {
+    "trade_count": 602.0,
+    "avg_trades_per_day": 1.6722222222222223,
+    "profit_loss_ratio": 1.363689208334189,
+    "total_net_pnl": 380221.4711431201,
+    "max_drawdown": -68177.00175528042
+  },
+  "holdout": {
+    "trade_count": 136.0,
+    "trading_days": 96.0,
+    "avg_trades_per_day": 1.4166666666666667,
+    "win_rate": 0.4117647058823529,
+    "avg_win": 9262.51444928569,
+    "avg_loss": -6858.119959759026,
+    "profit_loss_ratio": 1.350590905909314,
+    "total_net_pnl": -29948.787620723408,
+    "total_cost": 31994.94762072,
+    "max_drawdown": -68792.56843184063
+  }
+}

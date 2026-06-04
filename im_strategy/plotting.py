@@ -168,9 +168,26 @@ def _format_metric_value(column, value):
     return f"{value:.2f}"
 
 
+def _metric_display_label(column):
+    return {
+        "pooled_rank_ic": "Pooled RankIC",
+        "pooled_ic": "Pooled IC",
+        "ic_mean": "Daily RankIC Mean",
+        "icir": "Daily RankICIR",
+        "long_short_annual_return": "L/S Ann.",
+        "long_short_sharpe": "L/S Diagnostic IR",
+        "long_excess_annual_return": "Long Excess Ann.",
+        "long_excess_sharpe": "Long Excess Diagnostic IR",
+        "long_excess_max_drawdown": "Long Excess MDD",
+        "long_excess_win_rate": "Long Excess Win",
+        "turnover_rate": "Turnover",
+    }.get(column, column)
+
+
 def plot_factor_metric_matrix(metrics, output_base, title, subtitle="", theme=None, max_factors=12):
     theme = setup_theme(theme)
     metric_cols = [
+        "pooled_rank_ic",
         "ic_mean",
         "icir",
         "long_short_annual_return",
@@ -201,20 +218,7 @@ def plot_factor_metric_matrix(metrics, output_base, title, subtitle="", theme=No
         denom = scaled[col].abs().max()
         scaled[col] = scaled[col] / denom if denom and not pd.isna(denom) else 0.0
     scaled.index = [_clean_factor_name(x) for x in scaled.index]
-    scaled.columns = [
-        {
-            "ic_mean": "IC Mean",
-            "icir": "ICIR",
-            "long_short_annual_return": "L/S Ann.",
-            "long_short_sharpe": "L/S Sharpe",
-            "long_excess_annual_return": "Long Excess Ann.",
-            "long_excess_sharpe": "Long Excess Sharpe",
-            "long_excess_max_drawdown": "Long Excess MDD",
-            "long_excess_win_rate": "Long Excess Win",
-            "turnover_rate": "Turnover",
-        }.get(col, col)
-        for col in scaled.columns
-    ]
+    scaled.columns = [_metric_display_label(col) for col in scaled.columns]
     annotations.index = scaled.index
     annotations.columns = scaled.columns
 
